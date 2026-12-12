@@ -13,10 +13,11 @@ const FREQ = {
   y4: { label: "年に数回", y: 4 },
 };
 const CATS = ["買い物", "レジャー", "家族・知人", "通院", "送迎・習い事", "その他"];
+/* 季節を比べる代表月（季節の平均ではない）。f は総合電費係数 F（model.js） */
 const SEASONS = {
-  spr: { label: "春・秋", f: () => 1 },
-  sum: { label: "夏", f: () => n("cSum") || 1 },
-  win: { label: "冬", f: () => n("cWin") || 1 },
+  spr: { label: "春（5月）", f: () => EV_MODEL.factor(EV_MODEL.REP.spring) },
+  sum: { label: "夏（8月）", f: () => EV_MODEL.factor(EV_MODEL.REP.summer) },
+  win: { label: "冬（1月）", f: () => EV_MODEL.factor(EV_MODEL.REP.winter) },
 };
 const FTYPE = { quick: "急速充電", normal: "普通充電", merit: "EVで得する" };
 const PIN_SIZE = { home: 28, work: 28, place: 26, quick: 28, normal: 26, merit: 16, stop: 32, honda: 28 };
@@ -39,9 +40,12 @@ function carForMap() {
   const E = evCar();
   const base = EVS[S.evKey] && !EVS[S.evKey].custom ? EVS[S.evKey] : EVS["n-one-e"];
   const d = E || base;
-  return { name: d.name, kwh: d.kwh, whPerKm: d.wh, maxKw: base.qkw ?? 50, maxAcKw: base.acKw ?? 6, isDefault: !E };
+  const rangeKm = d.range || (d.kwh * 1000) / Math.max(d.wh, 1);
+  // acKwh：電池0→100%に入るコンセント側の電力量（電費×一充電走行距離）。残りの%はこれで出す（推定航続距離＝一充電走行距離×F と同じ）
+  return { name: d.name, kwh: d.kwh, whPerKm: d.wh, rangeKm, acKwh: EV_MODEL.acFullKwh(d.wh, rangeKm), maxKw: base.qkw ?? 50, maxAcKw: base.acKw ?? 6, isDefault: !E };
 }
-const consKwhPerKm = (car, f) => car.whPerKm / (n("rEv") || 1) / f / 1000;
+/* 1kmあたりの購入電力量（kWh）。f は総合電費係数 F */
+const consKwhPerKm = (car, f) => car.whPerKm / f / 1000;
 
 function inPolygon(p, poly) {
   if (!poly || poly.length < 3) return true;
@@ -85,6 +89,37 @@ function addPin(m, ll, kind, txt, title, onClick) {
 function addFacPins(m, list) {
   list.forEach((f) => addPin(m, [f.lat, f.lng], pinKind(f), pinText(f), f.name, () => ACT.openFac(f.id)));
 }
+/* 縮尺に合わせて充電スポットを出す：ズーム12以上はすべて、10〜11は急速（と Honda Charge）だけ、9以下は出さない。
+   見えている範囲の県のファイルだけ読む（charger-data.js） */
+const ZOOM_QUICK = 10, ZOOM_ALL = 12, MAX_PINS = 600;
+function liveFacPins(m, noteEl) {
+  const layer = L.layerGroup().addTo(m);
+  let seq = 0;
+  const note = (t) => { if (noteEl) noteEl.textContent = t; };
+  async function draw() {
+    const my = ++seq, z = m.getZoom(), b = m.getBounds();
+    const box = { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+    if (z < ZOOM_QUICK) { layer.clearLayers(); note("広い範囲を見ています。拡大すると充電スポットが出ます。"); return; }
+    let pts;
+    try { pts = await CHG.pointsIn(box); } catch (e) { if (my === seq) note("充電スポットを読み込めませんでした（通信状況を確認してください）。"); return; }
+    if (my !== seq) return;
+    const inBox = (f) => f.lat >= box.south && f.lat <= box.north && f.lng >= box.west && f.lng <= box.east;
+    const extra = FAC().filter((f) => f.type !== "merit" && !/^(emp|osm)-/.test(f.id) && inBox(f));   // チームの施設
+    const quickOnly = z < ZOOM_ALL;
+    const list = extra.concat(pts).filter((f) => !quickOnly || f.type === "quick" || isHC(f));
+    layer.clearLayers();
+    list.slice(0, MAX_PINS).forEach((f) => {
+      const k = pinKind(f);
+      L.marker([f.lat, f.lng], { icon: pin(k, CHG_MARK[k] || ""), title: f.name || FTYPE[f.type], keyboard: true })
+        .on("click", () => ACT.openFac(f.id)).addTo(layer);
+    });
+    note(!pts.length && !extra.length && !CHG.covers(m.getCenter().lat, m.getCenter().lng) ? `この範囲の充電スポットは、まだ載っていません（今は${CHG.covered()}）。`
+      : quickOnly ? "急速充電だけを出しています。もっと拡大すると普通充電も出ます。"
+      : list.length > MAX_PINS ? `多いので${MAX_PINS}か所まで出しています。拡大するとすべて出ます。` : "ピンを押すと施設の詳細が開きます。");
+  }
+  m.on("moveend", draw);
+  draw();
+}
 function fit(m, pts) {
   if (!m) return;
   if (pts.length > 1) m.fitBounds(L.latLngBounds(pts), { padding: [28, 28] });
@@ -108,7 +143,7 @@ function backHeader(title, tag) {
    計算（生活圏）
    ========================================================= */
 function areaKey() {
-  return JSON.stringify([S.home, S.work, S.places.map((p) => [p.lat, p.lng, p.freq]), S.evKey, S.cSum, S.cWin, S.rEv, S.usable, S.trip.reserve, S.homeCharge, FAC().length]);
+  return JSON.stringify([S.home, S.work, S.places.map((p) => [p.lat, p.lng, p.freq]), S.evKey, EV_MODEL.version, S.usable, S.trip.reserve, S.homeCharge, FAC().length]);
 }
 async function ensureArea() {
   if (!S.home || !(S.work || S.places.length)) return;
@@ -135,12 +170,13 @@ async function computeArea() {
   let annual = 0, okWinKm = 0, approx = false;
   for (const t of targets) {
     const r = await GEO.route(S.home, t);
+    await CHG.ensureRoute(r.coords);
     approx = approx || r.approx;
     t.route = r;
     t.rtKm = (2 * r.distM) / 1000;
     t.durMin = Math.round(r.durS / 60);
     t.seasons = Object.entries(SEASONS).map(([k, s]) => {
-      const used = (t.rtKm * consKwhPerKm(car, s.f())) / car.kwh;
+      const used = (t.rtKm * consKwhPerKm(car, s.f())) / car.acKwh;
       return { k, label: s.label, usedPct: used * 100, ratio: used / window_, ok: used <= window_ };
     });
     const along = findFacilitiesAlongRoute(r.coords, FAC(), { bufferM: 1000 }).facilities;
@@ -151,13 +187,14 @@ async function computeArea() {
     annual += t.rtKm * t.perYear;
     if (t.seasons[2].ok) okWinKm += t.rtKm * t.perYear;
   }
-  const whReal = car.whPerKm / (n("rEv") || 1);
-  const range = (f) => (car.kwh * (n("usable") / 100) * 1000) / (whReal / f);
+  await CHG.ensureNear(S.home.lat, S.home.lng, 4000);
+  const range = (f) => car.rangeKm * f * (n("usable") / 100);
+  const fSpr = SEASONS.spr.f(), fWin = SEASONS.win.f();
   const weekKm = annual / 52;
   return {
     car, targets, approx, annualKm: annual, weekKm,
-    rangeKm: range(1), rangeWinKm: range(n("cWin") || 1),
-    chargesWeek: weekKm / range(1), chargesWeekWin: weekKm / range(n("cWin") || 1),
+    rangeKm: range(fSpr), rangeWinKm: range(fWin),
+    chargesWeek: weekKm / range(fSpr), chargesWeekWin: weekKm / range(fWin),
     coverPct: annual ? (okWinKm / annual) * 100 : 100,
     homeNear: findFacilitiesNear([S.home.lat, S.home.lng], FAC(), 3000),
   };
@@ -167,7 +204,7 @@ async function computeArea() {
    計算（旅行）
    ========================================================= */
 function tripKey() {
-  return JSON.stringify([S.home, S.trip, S.evKey, S.gasKey, S.cSum, S.cWin, S.rEv, S.rGas, S.pHome, S.pPub, S.pDest, S.pGas, FAC().length]);
+  return JSON.stringify([S.home, S.trip, S.evKey, S.gasKey, EV_MODEL.version, S.rGas, S.gFe, S.gFeKind, homeP(), S.pPub, S.pDest, S.pGas, FAC().length]);
 }
 async function ensureTrip() {
   if (!S.home || !S.trip.dest) return;
@@ -188,17 +225,19 @@ async function computeTrip() {
   const car = carForMap();
   const T = S.trip;
   const r = await GEO.route(S.home, T.dest);
+  await CHG.ensureRoute(r.coords);
   const G = gasCar() || GASES["n-one"];
-  const plan = planTrip(r.coords, FAC(), car, {
-    season: SEASONS[T.season].f(), realRatio: n("rEv") || 0.9,
+  // 電池の残りは コンセント側の量（acKwh）で数える。F に実電費の分（A）が入っているので realRatio は 1
+  const plan = planTrip(r.coords, FAC(), { ...car, kwh: car.acKwh }, {
+    season: SEASONS[T.season].f(), realRatio: 1,
     startSoc: T.startSoc / 100, reserve: T.reserve / 100, target: 0.8, minGapSoc: 0.5,
     destCharge: T.destCharge, stayHours: T.overnight ? 10 : T.stayH,
-    price: { home: n("pHome"), quick: n("pPub"), dest: n("pDest"), gas: n("pGas") },
-    gasKmPerL: G.fe * (n("rGas") || 0.85), bufferM: 1000,
+    price: { home: homeP(), quick: n("pPub"), dest: n("pDest"), gas: n("pGas") },
+    gasKmPerL: gasFe(G).fe, bufferM: 1000,
   });
   const along = findFacilitiesAlongRoute(r.coords, FAC().filter((f) => f.type === "quick"), { bufferM: 1000 }).facilities;
   const merit = findFacilitiesNear([T.dest.lat, T.dest.lng], FAC(), 3000).filter((f) => f.type === "merit");
-  const outside = !r.coords.every((p) => inPolygon(p, window.COVERAGE));
+  const outside = !r.coords.every((p) => CHG.covers(p[0], p[1]));
   return { route: r, plan, along, merit, outside, car, gasName: G.name, gasDefault: !gasCar(), durMin: Math.round(r.durS / 60) };
 }
 
@@ -243,7 +282,7 @@ const ACT = {
   placeFreq(i, el) { S.places[+i].freq = el.value; },
   layer(k) { S.layers[k] = !S.layers[k]; render(true); },
   openPlace(k) { S.selPlace = k; go("place"); },
-  openFac(id) { S.selFac = id; go("facility"); },
+  async openFac(id) { if (!FAC().some((f) => f.id === id)) await CHG.find(id).catch(() => null); S.selFac = id; go("facility"); },
   applyKm() {
     const a = S.area?.data; if (!a) return;
     S.kmMode = "direct"; S.annualKm = Math.round(a.annualKm / 100) * 100; S.kmApplied = true; render(true);
@@ -273,25 +312,26 @@ function onTripInput(el) {
    画面：モード選択
    ========================================================= */
 screens.map = () => {
-  const legend = [["honda", CHG_MARK.honda, "Honda Charge"], ["quick", CHG_MARK.quick, "急速充電"], ["normal", CHG_MARK.normal, "普通充電"]].map(([k, t, l]) => `<span><span class="pin ${k}" aria-hidden="true">${t}</span>${l}</span>`).join("");
+  const legend = [["quick", CHG_MARK.quick, "急速充電"], ["normal", CHG_MARK.normal, "普通充電"]].map(([k, t, l]) => `<span><span class="pin ${k}" aria-hidden="true">${t}</span>${l}</span>`).join("");
   return header("充電する場所", "cost", "マップ") + `<main class="main">
     <section class="sec">
       <h2>${pic("map", 28)} 街の充電スポット</h2>
       <div class="maplegend">${legend}<span><span class="pin home" aria-hidden="true">家</span>家のあたり</span></div>
       <div class="mapbox tall" id="map-main" aria-label="充電スポットの地図"></div>
       <p class="hint" style="margin:0">${S.home ? "別の場所をタップすると、家のあたりを変えられます。" : "地図で家のあたりをタップすると、近くの充電スポットが分かります（住所の入力はいりません）。"}ピンを押すと施設の詳細が開きます。</p>
+      <p class="hint" id="mapnote" role="status" aria-live="polite" style="margin:0"></p>
       <div id="nearbox" aria-live="polite"></div>
     </section>
     ${chargeFreqCard()}
     <button type="button" class="hcard" data-go="chargers"><span class="hpic">${pic("plug",40)}</span><span class="tx"><span class="t">充電スポットを一覧で見る</span><span class="d">近い順・急速だけなどで絞り込めます</span></span><span style="color:var(--sub)">${CHEV_R}</span></button>
-    <p class="hint">充電スポット：e-Mobility Power・Honda Charge・Tesla の公式の一覧で確かめた施設と、OpenStreetMap（© OpenStreetMap contributors）。すべての施設が載っているわけではありません。</p>
+    <p class="hint">${CHG.ATTRIBUTION}。料金は載せていません。</p>
   </main>` + footer(btn2("cost", "シミュレーション結果に戻る"));
 };
 screens.map.update = () => {
   const m = mkMap("map-main");
   drawNear();
   if (!m) return;
-  addFacPins(m, FAC().filter((f) => f.type !== "merit"));
+  liveFacPins(m, document.getElementById("mapnote"));
   let homeMk = null, ring = null;
   const showHome = () => {
     if (homeMk) { homeMk.remove(); ring.remove(); }
@@ -301,10 +341,13 @@ screens.map.update = () => {
   };
   showHome();
   m.setView(S.home ? [S.home.lat, S.home.lng] : [MAP_CENTER.lat, MAP_CENTER.lng], 13);
+  const b0 = S.home || MAP_CENTER;
+  CHG.ensureNear(b0.lat, b0.lng, NEAR_KM * 1000 + 2000).then((added) => added && drawNear());
   m.on("click", (e) => {
     S.home = { lat: e.latlng.lat, lng: e.latlng.lng, label: "家のあたり", detail: "" };
     S.area = null;
     showHome(); drawNear();
+    CHG.ensureNear(e.latlng.lat, e.latlng.lng, NEAR_KM * 1000 + 2000).then((added) => added && drawNear());
     const h = document.querySelector("#map-main + .hint"); if (h) h.firstChild.textContent = "別の場所をタップすると、家のあたりを変えられます。";
   });
 };
@@ -362,7 +405,7 @@ const DEALER = { lat: 36.5594, lng: 139.8985, label: "宇都宮駅" };   // 並�
 /* 施設の数は出さない（地図データに登録されているのは一部だけのため） */
 function chgMetaText() {
   const M = window.AUTO_FACILITIES_META;
-  return `地図に登録されている施設の一部です${M ? `（${jpDate(M.updatedAt)}更新）` : ""}`;
+  return `e-Mobility Power の一覧などの施設です（今は${CHG.covered() || "関東"}）`;
 }
 /* 充電の中心は自宅。結果画面の計算から、家での充電のイメージを出す */
 function homeChargeCard() {
@@ -378,9 +421,9 @@ function homeChargeCard() {
 screens.chargers = () => {
   const base = S.home ? { lat: S.home.lat, lng: S.home.lng, label: "家のあたり" } : DEALER;
   const all = FAC().filter((f) => f.type !== "merit");
-  const F = { all: ["すべて", () => true], honda: ["Honda", (f) => isHC(f) || f.network === "Honda販売店"], quick: ["急速", (f) => f.type === "quick"], normal: ["普通", (f) => f.type === "normal"] };
+  const F = { all: ["すべて", () => true], quick: ["急速", (f) => f.type === "quick"], normal: ["普通", (f) => f.type === "normal"] };
   const q = (S.chgQ || "").trim().toLowerCase();
-  const list = all.filter(F[S.chgFilter][1]).filter((f) => !q || `${f.name} ${f.note || ""} ${f.network || ""}`.toLowerCase().includes(q))
+  const list = all.filter((F[S.chgFilter] || F.all)[1]).filter((f) => !q || `${f.name} ${f.note || ""} ${f.network || ""}`.toLowerCase().includes(q))
     .map((f) => ({ f, d: haversine([base.lat, base.lng], [f.lat, f.lng]) / 1000 }))
     .sort((a, b) => (isHC(b.f) - isHC(a.f)) || a.d - b.d);
   const chips = Object.entries(F).map(([k, [l, fn]]) => `<button type="button" class="chip${k === "honda" ? " k-honda" : ""}" aria-pressed="${S.chgFilter === k}" data-act="chgFilter:${k}">${l}</button>`).join("");
@@ -395,8 +438,12 @@ screens.chargers = () => {
     ${demoNote()}
     <div style="display:flex;flex-direction:column;gap:8px">${rows || '<p class="hint">当てはまる施設はありません</p>'}</div>
     ${list.length > S.chgShow ? `<button class="btn2" data-act="chgMore">さらに表示</button>` : ""}
-    <p class="hint">施設データ：OpenStreetMap（© OpenStreetMap contributors, ODbL）。すべての充電施設が載っているわけではありません。</p>
+    <p class="hint">${CHG.ATTRIBUTION}。すべての充電施設が載っているわけではありません。</p>
   </main>`;
+};
+screens.chargers.update = () => {
+  const base = S.home || DEALER;
+  CHG.ensureNear(base.lat, base.lng, 30000).then((added) => { if (added && current === "chargers") render(true); });
 };
 Object.assign(ACT, {
   chgFilter(k) { S.chgFilter = k; S.chgShow = 60; render(true); },
@@ -464,7 +511,7 @@ screens.areamap = () => {
     return header("生活圏マップ", "area", "結果 C-1") + `<main class="main"><p class="info">先に自宅と、職場かよく行く場所を登録してください。</p></main>` + footer(btn("area", "場所を登録する"));
   }
   const A = S.area;
-  const chips = ["honda", "quick", "normal", "merit"].map((k) => `<button type="button" class="chip k-${k}" aria-pressed="${S.layers[k]}" data-act="layer:${k}">${{ honda: "Honda Charge", quick: "急速充電", normal: "普通充電", merit: "◆ EVメリット" }[k]}</button>`).join("");
+  const chips = ["quick", "normal", "merit"].map((k) => `<button type="button" class="chip k-${k}" aria-pressed="${S.layers[k]}" data-act="layer:${k}">${{ honda: "Honda Charge", quick: "急速充電", normal: "普通充電", merit: "◆ EVメリット" }[k]}</button>`).join("");
   let body = "";
   if (!A || A.status === "loading") body = loadingBox("経路と施設を調べています…");
   else if (A.status === "error") body = `<p class="warnbox"><strong>計算できませんでした：</strong>${esc(A.msg)}</p>`;
@@ -552,9 +599,17 @@ screens.facility = () => {
     <dl>${item("住所", f.address)}${item("出力", f.kw ? `${f.kw}kW` : "")}${item("口数", f.ports ? `${f.ports}口` : "")}${item("料金", f.priceText || (f.price != null ? `${f.price}円/kWh換算` : ""))}${item("利用できる時間", f.hours)}</dl>
     ${f.merit ? `<div class="info" style="background:var(--ok-t);color:var(--ink)"><div style="font-size:14px;font-weight:700;color:var(--ok)">EVで得すること</div>${esc(f.merit)}</div>` : ""}
     ${f.note ? `<p style="margin:0;font-size:14px">${esc(f.note)}</p>` : ""}
-    <p class="hint">${f.source === "osm" ? `施設データ：OpenStreetMap（© OpenStreetMap contributors, ODbL）・${esc(f.updatedAt || "")}に自動取得。` : f.source === "official" ? `施設データ：${esc(f.sourceName || "公式の一覧")}で確認（${esc(f.updatedAt || "")}）。` : `施設データ：チーム独自調査（確認日 ${esc(f.updatedAt || "未記入")}）。`}最新の情報は施設にご確認ください。${f.source === "osm" ? ` <a href="https://www.openstreetmap.org/${{ n: "node", w: "way", r: "relation" }[f.id.charAt(4)] || "node"}/${esc(f.id.slice(5))}" target="_blank" rel="noopener">間違いを直す</a>` : ""}</p>
+    ${/目安/.test(f.precision || "") ? '<p class="hint" style="margin:0">地図の位置は目安です（住所の町・大字まで）。経路は施設名と住所で調べます。</p>' : ""}
+    ${navButtons(f)}
+    <p class="hint">${/^(emp|osm)-/.test(f.id) ? `${esc(CHG.ATTRIBUTION)}（${esc(f.updatedAt)}確認）。` : ""}${f.source === "osm" ? `施設データ：OpenStreetMap（© OpenStreetMap contributors, ODbL）・${esc(f.updatedAt || "")}に自動取得。` : f.source === "official" ? (/^(emp|osm)-/.test(f.id) ? "" : `施設データ：${esc(f.sourceName || "公式の一覧")}で確認（${esc(f.updatedAt || "")}）。`) : `施設データ：チーム独自調査（確認日 ${esc(f.updatedAt || "未記入")}）。`}最新の情報は施設にご確認ください。${f.source === "osm" ? ` <a href="https://www.openstreetmap.org/${{ n: "node", w: "way", r: "relation" }[f.id.charAt(4)] || "node"}/${esc(f.id.slice(5))}" target="_blank" rel="noopener">間違いを直す</a>` : ""}</p>
   </main>` + `<footer class="ft"><button class="btn2" data-act="back">戻る</button></footer>`;
 };
+/* 地図アプリで経路を見るボタン（「施設名 住所」で渡す） */
+function navButtons(f) {
+  if (f.demo) return "";
+  const u = NAV.buildNavUrls(NAV.queryOf(f));
+  return `<div style="display:flex;flex-wrap:wrap;gap:8px"><a class="btn2" style="flex:1;min-width:160px" href="${esc(u.google)}" target="_blank" rel="noopener">Googleマップで経路</a>${NAV.showAppleMapsButton() ? `<a class="btn2" style="flex:1;min-width:160px" href="${esc(NAV.appleUrl(u))}" target="_blank" rel="noopener">マップで経路</a>` : ""}</div>`;
+}
 screens.facility.update = () => {
   const f = FAC().find((x) => x.id === S.selFac); if (!f) return;
   const m = mkMap("map-fac"); if (!m) return;
@@ -707,7 +762,7 @@ screens.tripplan = () => {
     <section class="sec"><h2>往復の充電計画</h2><div class="tl">${rows.join("")}</div></section>
     <section class="sec"><h2>充電費用の概算（往復）</h2>
       <div style="border:1px solid var(--line);border-radius:12px;padding:2px 14px">
-        <div class="kvrow"><div>自宅での充電<small>${P.kwh.home}kWh × ${n("pHome")}円</small></div><b class="num">${yen(c.home)}</b></div>
+        <div class="kvrow"><div>自宅での充電<small>${P.kwh.home}kWh × ${homeP()}円</small></div><b class="num">${yen(c.home)}</b></div>
         <div class="kvrow"><div>途中の急速充電（${quickN}回）<small>${P.kwh.quick}kWh・施設の料金または ${n("pPub")}円/kWh換算</small></div><b class="num">${yen(c.quick)}</b></div>
         <div class="kvrow"><div>${T.overnight ? "宿" : "目的地"}での普通充電<small>${P.kwh.dest}kWh</small></div><b class="num">${yen(c.dest)}</b></div>
         <div class="kvrow" style="font-size:15px"><b>合計</b><b class="num e">約${yen(c.total)}</b></div>

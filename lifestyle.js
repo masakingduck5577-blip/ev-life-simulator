@@ -70,8 +70,8 @@ function lsRanked() {
 function lsMetric(card) {
   const m = card.metric; if (!m) return null;
   const car = carForMap();
-  const price = S.homeCharge ? n("pHome") : n("pPub");
-  const whReal = car.whPerKm / (n("rEv") || 1);
+  const price = S.homeCharge ? homeP() : n("pPub");
+  const whReal = car.whPerKm / EV_MODEL.A;   // 1年の平均（カタログの約87%の電費）
   const fmtK = (k) => String(parseFloat(k < 1 ? k.toFixed(2) : k.toFixed(1)));
   if (m.type === "power") {
     const kwh = (m.watts * m.minutes) / 60 / 1000;
@@ -83,7 +83,7 @@ function lsMetric(card) {
   if (m.type === "refuel") {
     const G = gasCar() || GASES["n-one"];
     const km = annualKm();
-    const fills = km / (G.fe * (n("rGas") || 0.85)) / (m.litersPerFill || 30);
+    const fills = km / gasFe(G).fe / (m.litersPerFill || 30);
     const hours = (fills * (m.minutesPerFill || 10)) / 60;
     return { label: "ガソリンスタンドに行く回数", value: `年 約${Math.round(fills)}回 → 0回`,
       sub: `1回${m.minutesPerFill || 10}分なら、年 約${hours.toFixed(1).replace(/\.0$/, "")}時間（年${Math.round(km).toLocaleString("ja-JP")}km・${G.name}${gasCar() ? "" : "で仮に"}計算）` };
@@ -95,8 +95,8 @@ function lsMetric(card) {
       sub: `1日${m.dailyKwh || 2.5}kWh使う想定で、移動用に残量${m.keepPct ?? 20}%を残した場合（${car.name}・${car.kwh}kWh）` };
   }
   if (m.type === "commute") {
-    const range = (car.kwh * (n("usable") / 100) * 1000) / whReal;
-    const rangeWin = range * (n("cWin") || 1);
+    const range = car.rangeKm * EV_MODEL.A * (n("usable") / 100);                                  // 1年の平均
+    const rangeWin = car.rangeKm * EV_MODEL.factor(EV_MODEL.REP.winter) * (n("usable") / 100);    // 1月
     const t = S.area?.status === "done" ? S.area.data.targets.find((x) => x.kind === "work") : null;
     if (t) {
       return { label: "1回の充電で", value: `通勤 約${Math.floor(range / t.rtKm)}日分`,

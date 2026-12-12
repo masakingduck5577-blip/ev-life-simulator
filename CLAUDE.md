@@ -10,9 +10,11 @@
 ## 作り
 - ビルドなしの素の JavaScript（1ページ、ハッシュでの画面切り替え）。ファイルは全部リポジトリの一番上の階層に置く。
 - 状態は `S`、画面は `screens.名前()`、ボタンの動きは `data-act` と `ACT`。
-- 主なファイル：app.js（画面と計算）、cars.js（車種・写真・国の補助金の設定）、subsidy.js（国の補助金：自動更新）、
+- 主なファイル：model.js（計算のモデル：電費の月別係数・料金・既定値・出典。アプリ EVライフログ も取り込む）、app.js（画面と計算）、cars.js（車種・写真・国の補助金の設定）、subsidy.js（国の補助金：自動更新）、
   local_subsidy.csv → local-subsidy.js（市町の補助金）、maps.js（Leaflet の地図）、memo.js（相談メモ）、icons.js（線アイコン）、style.css。
 - ファイルを変えたら index.html の `?v=` の日付を上げる（キャッシュ対策）。
+- 計算を変えたら `node --test tests/` を通す。model.js・cars.js の値を変えたら、アプリ側で `node scripts/import-simulator-data.mjs --keep-data` を実行し直す。
+- 電費は月別の推定モデル（model.js）。旧版の 夏・冬・実電費の係数（cSum・cWin・rEv）は計算に使わない（リンクで受け取っても案内だけ）。
 
 ## データ（正確さが一番大事）
 - 国の補助金：update_subsidy.py が次世代自動車振興センターの表から毎日更新。2026年12月までの登録と2027年1月以降の登録で金額が違う。

@@ -3,12 +3,14 @@
    ok:false の値は仮置き。公式情報・ディーラーヒアリングで更新する
    qkw : 急速充電で車が受け入れられる最大出力（kW）※仮置き・要確認
    acKw: 普通充電で受け入れられる最大出力（kW）※仮置き・要確認
+   wh   : WLTCモードの交流電力量消費率（Wh/km、市街地・郊外・高速の個別値ではない）。range：一充電走行距離（WLTC、km）
+   effChecked: wh と range を Honda 公式の諸元表・環境仕様（PDF）で確かめた日。ok（価格・補助金を含めた確認）とは別
    ========================================================= */
 const EVS = {
-  "n-one-e":  {photo:"https://global.honda/content/dam/site/global-jp/news-new/cq_img/2025/09/4250911-n-one-e/4250911-n-one-e_01.jpg", kei:true, rival:"n-one", pic:"car", seats:"4人", size:"軽", use:"街乗り・通勤", range:295, name:"N-ONE e:（e:G）", cat:"軽乗用EV", price:2699400, sub:580000, sub2027:458000, wh:105, kwh:29.6, tax:10800, wt:0, qkw:50, acKw:6, ok:true},
-  "super-one":{photo:"https://global.honda/content/dam/site/global-jp/news-new/cq_img/2026/05/4260521-super-one/4260521-super-one_01.jpg", rival:"n-one-rs", pic:"car", seats:"4人", size:"小型", use:"走りを楽しむ", range:274, name:"Super-ONE", cat:"小型EV", price:3390200, sub:1300000, sub2027:780000, wh:113, kwh:29.6, tax:25000, wt:0, qkw:50, acKw:6, ok:false},
-  "insight":  {photo:"https://global.honda/content/dam/site/global-en/newsroom-new/cq_img/news/2026/04/4260416eng-insight/4260416eng-insight_01.jpg", rival:"zrv-gas", pic:"suv", seats:"5人", size:"SUV", use:"家族で遠出", range:535, name:"INSIGHT", cat:"クロスオーバーSUV EV", price:5500000, sub:1300000, sub2027:780000, wh:134, kwh:68.8, tax:25000, wt:0, qkw:150, acKw:6, ok:true},
-  "n-van-e":  {photo:"https://global.honda/content/dam/site/global-en/newsroom-new/cq_img/news/2024/06/4240613eng-n-van-e/4240613eng-n-van-e_01.jpg", kei:true, rival:"n-van", pic:"van", seats:"1〜4人（グレードによる）", size:"軽バン", use:"仕事・趣味の荷物", range:245, name:"N-VAN e:", cat:"軽商用EV", price:2600000, sub:580000, sub2027:458000, wh:126, kwh:29.6, tax:5000, wt:0, qkw:50, acKw:6, ok:false},
+  "n-one-e":  {photo:"https://global.honda/content/dam/site/global-jp/news-new/cq_img/2025/09/4250911-n-one-e/4250911-n-one-e_01.jpg", kei:true, rival:"n-one", pic:"car", seats:"4人", size:"軽", use:"街乗り・通勤", range:295, name:"N-ONE e:（e:G）", cat:"軽乗用EV", price:2699400, sub:580000, sub2027:458000, wh:105, kwh:29.6, tax:10800, wt:0, qkw:50, acKw:6, ok:true, effChecked:"2026-12-12"},
+  "super-one":{photo:"https://global.honda/content/dam/site/global-jp/news-new/cq_img/2026/05/4260521-super-one/4260521-super-one_01.jpg", rival:"n-one-rs", pic:"car", seats:"4人", size:"小型", use:"走りを楽しむ", range:274, name:"Super-ONE", cat:"小型EV", price:3390200, sub:1300000, sub2027:780000, wh:114, kwh:29.6, tax:25000, wt:0, qkw:50, acKw:6, ok:false, effChecked:"2026-12-12"},
+  "insight":  {photo:"https://global.honda/content/dam/site/global-en/newsroom-new/cq_img/news/2026/04/4260416eng-insight/4260416eng-insight_01.jpg", rival:"zrv-gas", pic:"suv", seats:"5人", size:"SUV", use:"家族で遠出", range:535, name:"INSIGHT", cat:"クロスオーバーSUV EV", price:5500000, sub:1300000, sub2027:780000, wh:134, kwh:68.8, tax:25000, wt:0, qkw:150, acKw:6, ok:true, effChecked:"2026-12-12"},
+  "n-van-e":  {photo:"https://global.honda/content/dam/site/global-en/newsroom-new/cq_img/news/2024/06/4240613eng-n-van-e/4240613eng-n-van-e_01.jpg", kei:true, rival:"n-van", pic:"van", seats:"1〜4人（グレードによる）", size:"軽バン", use:"仕事・趣味の荷物", range:245, name:"N-VAN e:", cat:"軽商用EV", price:2600000, sub:580000, sub2027:458000, wh:127, kwh:29.6, tax:5000, wt:0, qkw:50, acKw:6, ok:false, effChecked:"2026-12-12"},
   "custom":   {name:"その他のEV", cat:"スペックを入力", custom:true}
 };
 /* rival：比べる「同じクラスのガソリン車」（GASES の名前）。画面では車を選ばせず、ここで自動で決める

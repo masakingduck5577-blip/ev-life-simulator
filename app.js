@@ -6,16 +6,23 @@ const S = {
   gasKey:"", evKey:"",
   gc_price:2500000, gc_fe:18, gc_tax:30500, gc_wt:7500,
   ec_price:4000000, ec_sub:0, ec_wh:150, ec_kwh:50, ec_tax:25000, ec_wt:0,
-  homeCharge:true, homeShare:80, years:7,
+  homeCharge:true, homeShare:EV_MODEL.DEFAULTS.homeShare, years:7,
   homeEnv:"install",          // 自宅の充電："have"（設備がある）/ "install"（付ければできそう）/ "none"（できない）
   evAdj:0, gasAdj:0, evFees:0, gasFees:0,
-  pGas:170, pHome:31, pPub:60, charger:150000, mGas:40000, mEv:25000, insGas:60000, insEv:60000,
-  cSum:0.9, cWin:0.7, rGas:0.85, rEv:0.9, usable:70, scen:"mid",
+  pGas:EV_MODEL.DEFAULTS.pGas, pPub:EV_MODEL.DEFAULTS.pPub, charger:EV_MODEL.DEFAULTS.charger, mGas:40000, mEv:25000, insGas:60000, insEv:60000,
+  elecPlan:EV_MODEL.ELEC.defaultPlan,   // 自宅の電気料金："night"（27円）/"standard"（36円）/"high"（40円）/"custom"（pHome を使う）
+  pHome:EV_MODEL.ELEC.plans.standard.price,
+  rGas:EV_MODEL.GAS_REAL, usable:EV_MODEL.DEFAULTS.usable, scen:"mid",
+  // 旧版の係数（夏・冬・実電費）。リンクで受け取っても計算には使わない（新しい月別モデルと重ねない）。値は消さずに残し、案内だけ出す
+  cSum:EV_MODEL.LEGACY.cSum, cWin:EV_MODEL.LEGACY.cWin, rEv:EV_MODEL.LEGACY.rEv, legacyCoef:null,
+  monthKm:null,               // 12か月の距離（km）。アプリから渡されたときだけ。無ければ年間距離を12等分
+  modelVer:"",                // アプリが使ったモデルの版（違えば案内する）
   seenCost:false,
   city:"",                    // 住んでいる市町（市町の補助金）。最初は未選択
   subAssume:"",               // 次回の国の補助金を仮定して比べる額（万円）。空なら出さない（仮定の試算）
   subPeriod:"2027",           // 国の補助金をどちらの登録時期で計算するか（"2027"：2027年1月以降／"dec"：12月まで）
-  rivalType:"gas", gFe:"",   // gFe：燃費を書き換えたとき（空なら車種のカタログ値）         // 比べる相手：gas（ガソリン車）/ hv（ハイブリッド車）
+  rivalType:"gas",            // 比べる相手：gas（ガソリン車）/ hv（ハイブリッド車）
+  gFe:"", gFeKind:"",         // gFe：燃費の入力（空なら比べる車のカタログ値×0.85）。gFeKind："real"（ふだんの実燃費）/"catalog"（カタログ値）/""（未入力・旧版で意味が分からない）
   // ---- 今日の走り（レンタカー返却時） ----
   dCar:"n-one-e", dKm:"", dSoc0:"", dSoc1:"", dSeason:"", dUse:false,
   // ---- 相談メモ ----
@@ -44,9 +51,27 @@ const yen = v => (v<0?"−":"") + "¥" + Math.round(Math.abs(v)).toLocaleString(
 const man = v => (v<0?"−":"") + (Math.abs(v)/10000).toFixed(1).replace(/\.0$/,"") + "万円";
 const sman = v => (v>0?"+":v<0?"−":"±") + (Math.abs(v)/10000).toFixed(1).replace(/\.0$/,"") + "万円";
 
+/* 比べる車。fe はカタログ燃費（WLTC）。計算に使う燃費は gasFe() */
 function gasCar(){ const d=GASES[S.gasKey]; if(!d) return null;
   if (d.custom) return {name:d.name, price:n("gc_price"), fe:n("gc_fe"), tax:n("gc_tax"), wt:n("gc_wt")};
-  const fe = parseFloat(S.gFe); return {...d, fe: fe > 0 ? fe : d.fe}; }
+  return {...d}; }
+/* 計算に使う燃費（km/L）と、その元。実燃費はそのまま、カタログ値（入力・車種の既定）には rGas（0.85）を1回だけ掛ける */
+function gasFe(G = gasCar()){
+  if (!G) return {fe:0, src:"none", input:null, catalog:0};
+  const v = parseFloat(S.gFe), has = isFinite(v) && v > 0, rG = n("rGas") || EV_MODEL.GAS_REAL;
+  if (has && S.gFeKind === "real") return {fe:v, src:"real", input:v, catalog:G.fe};
+  if (has) return {fe:v*rG, src: S.gFeKind === "catalog" ? "catalog" : "unknown", input:v, catalog:G.fe};
+  return {fe:Math.max(G.fe,0.1)*rG, src:"default", input:null, catalog:G.fe};
+}
+const FE_SRC = {real:"ふだんの実燃費（入力）", catalog:"カタログ燃費（入力）×0.85", unknown:"入力値（種類が分からないためカタログ値として×0.85）", default:"比べる車のカタログ燃費×0.85"};
+/* 自宅の電気（円/kWh）。区分を選んだらその単価、「自分で入力」なら入力値（0円も使う。空なら標準の試算） */
+function homeP(){
+  const pl = EV_MODEL.ELEC.plans[S.elecPlan];
+  if (pl) return pl.price;
+  const v = parseFloat(S.pHome);
+  return isFinite(v) && v >= 0 ? v : EV_MODEL.ELEC.plans.standard.price;
+}
+const elecLabel = () => EV_MODEL.ELEC.plans[S.elecPlan]?.label || "自分で入力";
 function evCar(){ const d=EVS[S.evKey]; if(!d) return null;
   return d.custom ? {name:d.name, price:n("ec_price"), sub:SUBSIDY.closed?0:n("ec_sub"), wh:n("ec_wh"), kwh:n("ec_kwh"), tax:n("ec_tax"), wt:n("ec_wt")} : {...d, sub:subOf(d)}; }
 function rivalType(){ const d=GASES[S.gasKey]; return d && !d.custom ? d.type : S.rivalType; }
@@ -73,8 +98,7 @@ function calc(){
   const G = gasCar(), E = evCar(); if(!G||!E) return null;
   const km = annualKm(), N = n("years");
   const share = S.homeCharge ? n("homeShare")/100 : 0;
-  const pGas=n("pGas"), pHome=n("pHome"), pPub=n("pPub");
-  const cSum=n("cSum")||1, cWin=n("cWin")||1, rGas=n("rGas")||1, rEv=n("rEv")||1;
+  const pGas=n("pGas"), pHome=homeP(), pPub=n("pPub"), M=EV_MODEL;
 
   const gPrice = G.price + n("gasAdj"), ePrice = E.price + n("evAdj");
   const charger = S.homeCharge ? n("charger") : 0;
@@ -82,11 +106,15 @@ function calc(){
   const LS = localSub(E);
   const eInit = ePrice - E.sub - LS.counted + n("evFees") + charger;
 
-  const feReal = Math.max(G.fe,0.1)*rGas;
+  const FE = gasFe(G), feReal = FE.fe;
   const gasEnergy = km/feReal*pGas;
+  /* 電費：月ごとに 補正後Wh/km ＝ カタログ ÷ F[m]（今日の走りを使うときは、測った月から換算） */
   const dr = driveForCalc();
-  const whReal = dr ? dr.whBase : E.wh/rEv;
-  const kWhYear = [1,cSum,1,cWin].reduce((s,c)=> s + (km/4)*whReal/1000/c, 0);
+  const whAt = m => dr ? dr.whAt(m) : M.whPerKmAt(E.wh, m);
+  const mk = Array.isArray(S.monthKm) && S.monthKm.length === 12 ? S.monthKm.map(v => Math.max(0, +v || 0)) : null;
+  const mkSum = mk ? mk.reduce((a,b)=>a+b,0) : 0;
+  const monthKm = mk && mkSum > 0 ? mk.map(v => v*km/mkSum) : Array(12).fill(km/12);   // 年間距離を変えたら、月の割合はそのまま
+  const kWhYear = monthKm.reduce((s,k,i)=> s + k*whAt(i+1)/1000, 0);
   const avgElec = share*pHome + (1-share)*pPub;
   const evEnergy = kWhYear*avgElec;
 
@@ -106,9 +134,11 @@ function calc(){
   else { for (let t = N; t <= 30.001; t += 0.1) { if (!cheap(t)) continue; let ok = true; for (let s = t; s <= 30.001; s += 0.5) if (!cheap(s)) { ok = false; break; } if (ok) { crossT = Math.round(t*10)/10; break; } } }
   const cross = crossT === null ? "この条件では逆転しない" : crossT <= 1.05 ? "1年目から" : `約${crossT.toFixed(1)}年目`;
 
+  /* 1回の充電で走る目安：推定航続距離（カタログの一充電走行距離×F[m]）× 日常で使う幅。今日の走りなら 電池容量÷測った電費（月で換算） */
   const usable = n("usable")/100, weekKm = km/52;
-  const rangeAt = c => E.kwh*usable*1000/(whReal/c);
-  const freq = c => { const pw = weekKm/Math.max(rangeAt(c),1); if(pw<=0) return "―"; const d=7/pw; return `週 ${pw.toFixed(1)} 回（約${d>=1?Math.round(d):d.toFixed(1)}日に1回）`; };
+  const rangeCat = E.range || (E.kwh*1000/Math.max(E.wh,1));
+  const rangeAt = m => (dr ? E.kwh*1000/dr.whAt(m) : M.rangeAt(rangeCat, m)) * usable;
+  const freq = m => { const pw = weekKm/Math.max(rangeAt(m),1); if(pw<=0) return "―"; const d=7/pw; return `週 ${pw.toFixed(1)} 回（約${d>=1?Math.round(d):d.toFixed(1)}日に1回）`; };
   const eKwhKm = kWhYear/Math.max(km,1);
 
   const scen = ["hi","mid","lo"].map(s => {
@@ -116,9 +146,48 @@ function calc(){
     return {s, gr, er, d:(eInit+eAnnual*N-er)-(gInit+gAnnual*N-gr)};
   });
   return {G,E,km,N,gPrice,ePrice,charger,gInit,eInit,gasEnergy,evEnergy,gAnnual,eAnnual,gRes,eRes,gTotal,eTotal,
-    diff:eTotal-gTotal, dInit, dAnnual, cross, crossT, gNetAt, eNetAt, eKwhKm, feReal,
+    diff:eTotal-gTotal, dInit, dAnnual, cross, crossT, gNetAt, eNetAt, eKwhKm, feReal, FE, kWhYear, monthKm, whAt, pHome,
     k100g:100/(pGas/feReal), k100h:S.homeCharge?100/(eKwhKm*pHome):null, k100a:100/(eKwhKm*avgElec),
-    fq:{mid:freq(1), sum:freq(cSum), win:freq(cWin)}, rangeMid:rangeAt(1), rangeWin:rangeAt(cWin), usable, scen, drive:dr, local:LS, subTotal:E.sub+LS.counted};
+    fq:{mid:freq(M.REP.spring), sum:freq(M.REP.summer), win:freq(M.REP.winter)}, rangeMid:rangeAt(M.REP.spring), rangeWin:rangeAt(M.REP.winter), usable, scen, drive:dr, local:LS, subTotal:E.sub+LS.counted};
+}
+
+
+/* ---------- 料金・燃費・旧版の係数（結果画面の「料金を変更する・詳しい設定」） ---------- */
+const yen1 = v => `${Math.round(v).toLocaleString("ja-JP")}円`;
+const f2 = v => (Math.round(v*100)/100).toLocaleString("ja-JP");
+function elecPlanHtml(){
+  const P = EV_MODEL.ELEC, opts = [...Object.entries(P.plans).map(([k,p]) => [k, `${p.label}（${p.price}円/kWh）`, p.note]), ["custom","自分で入力","調整額・賦課金を含めた最終の単価（円/kWh）を入れる"]];
+  return `<fieldset class="sec" style="border:0;padding:0;margin:0"><legend style="font-weight:700">自宅の電気料金</legend>
+    <div class="lsopts homeopts" role="radiogroup" aria-label="自宅の電気料金">${opts.map(([k,t,d]) => `<button type="button" class="lsopt" role="radio" aria-checked="${S.elecPlan===k}" aria-pressed="${S.elecPlan===k}" data-act="elecPlan:${k}"><span class="dot" aria-hidden="true"></span><span class="tx"><b>${t}</b><small>${esc(d)}</small></span></button>`).join("")}</div>
+    ${S.elecPlan==="custom" ? `<label class="f">自宅の電気（円/kWh、小数可）<input type="number" inputmode="decimal" data-k="pHome" value="${esc(S.pHome)}" step="0.01" min="0" placeholder="空欄なら ${P.plans.standard.price}"></label>
+      ${S.pHome !== "" && !(parseFloat(S.pHome) >= 0) ? `<div class="warnbox" role="alert">0以上の数を入れてください。いまは標準の試算（${P.plans.standard.price}円）で計算しています。</div>` : ""}` : ""}
+    <p class="hint" style="margin:0">${P.area}・${P.refLabel}の単価（電力量料金＋燃料費調整 ${P.fuelAdj}円＋再エネ賦課金 ${P.renew}円）を整数に丸めた実証用の目安です。基本料金の変化や、段階をまたぐ正確な請求額は含みません。自宅で充電しない場合、自宅の電気代は0円です。</p></fieldset>`;
+}
+function legacyCoefHtml(){
+  const L = S.legacyCoef; if (!L) return "";
+  return `<div class="warnbox" role="note"><b>以前の係数は使わなくなりました</b><br>リンクに入っていた係数（夏 ${esc(L.cSum)}・冬 ${esc(L.cWin)}・実電費 ${esc(L.rEv)}）は残してありますが、計算は月別の電費モデル（年間はカタログの約87%）に置き換えました。2つを重ねて使うことはありません。</div>`;
+}
+/* 旧版のリンクで、燃費の値の意味（実燃費かカタログか）が分からないとき */
+function feKindAsk(){
+  if (S.gFe !== "" && S.gFe != null && !(parseFloat(S.gFe) > 0)) return `<div class="warnbox" role="alert">燃費は0より大きい数を入れてください。いまは空欄と同じ（カタログ燃費の85%）で計算しています。</div>`;
+  if (!(parseFloat(S.gFe) > 0) || S.gFeKind) return "";
+  return `<div class="warnbox" role="group" aria-label="入っている燃費の種類"><b>入っている燃費 ${esc(S.gFe)}km/L は、どちらですか</b><br>いまはカタログ値として85%を掛けています。
+    <div class="chips"><button type="button" class="chip" data-act="feKind:real">ふだんの実燃費</button><button type="button" class="chip" data-act="feKind:catalog">カタログ燃費</button></div></div>`;
+}
+/* 計算の詳細（その人の値を式に入れて見せる）。車両価格・基本料金などは含まない走行費用 */
+function calcDetailHtml(r){
+  const M = EV_MODEL, FE = r.FE, km = r.km;
+  const liters = km / r.feReal;
+  const rows = r.monthKm.map((k,i) => ({m:i+1, k, F:M.factor(i+1), wh:r.whAt(i+1)}));
+  const share = S.homeCharge ? n("homeShare")/100 : 0;
+  return `<div class="kv">
+    <div class="c" style="grid-column:1/-1"><span class="l">ガソリン</span><span class="v" style="font-size:15px">燃費 ${f2(r.feReal)}km/L（${FE_SRC[FE.src]}${FE.src==="default"||FE.src==="catalog"||FE.src==="unknown"?`：${f2(FE.input ?? FE.catalog)}×${n("rGas")||M.GAS_REAL}`:""}）<br>${km.toLocaleString("ja-JP")}km ÷ ${f2(r.feReal)}km/L ＝ ${f2(liters)}L × ${n("pGas")}円 ＝ ${yen1(liters*n("pGas"))}/年</span></div>
+    <div class="c" style="grid-column:1/-1"><span class="l">電気</span><span class="v" style="font-size:15px">${r.drive ? `今日の走り（${r.drive.measMonth}月に測った電池側の電費）から各月に換算` : `カタログ ${r.E.wh}Wh/km ÷ 各月の総合電費係数 F`}<br>1年 ${f2(r.kWhYear)}kWh（${km.toLocaleString("ja-JP")}km${Array.isArray(S.monthKm)?"・月別の距離":"を12等分"}）・平均 ${f2(km/Math.max(r.kWhYear,0.001))}km/kWh<br>単価：自宅 ${r.pHome}円（${elecLabel()}）×${Math.round(share*100)}%＋外 ${n("pPub")}円×${Math.round((1-share)*100)}% ＝ ${yen1(r.evEnergy)}/年</span></div>
+  </div>
+  <div class="tablewrap"><table class="num"><thead><tr><th>月</th><th>距離</th><th>係数F</th><th>Wh/km</th><th>kWh</th></tr></thead><tbody>
+    ${rows.map(x => `<tr><td>${x.m}月</td><td>${Math.round(x.k)}km</td><td>${(x.F*100).toFixed(1)}%</td><td>${x.wh.toFixed(1)}</td><td>${(x.k*x.wh/1000).toFixed(1)}</td></tr>`).join("")}
+  </tbody></table></div>
+  <p class="hint" style="margin:0">総合電費係数 F＝A（1/1.15、約87%）× 月別係数 S。萌芽チームが研究を参考に作った実証用の推定モデルで、国やHondaが指定した係数・宇都宮での実測・車両の性能保証ではありません。電気代はコンセント側の電力量（交流電力量消費率は充電のロスを含むので、さらにロスは足さない）。金額は1円単位で計算し、画面では丸めています。モデル ${M.version}${S.modelVer && S.modelVer!==M.version?`（アプリは ${esc(S.modelVer)}）`:""}</p>`;
 }
 
 /* =========================================================
@@ -168,10 +237,11 @@ screens.gas = () => {
     </section>
     <section class="sec"><h2>${pic("fuel",28)} 燃費とガソリン代</h2>
       <div class="row2">
-        <label class="f">ガソリン車の燃費（km/L）<input type="number" inputmode="decimal" data-k="gFe" value="${S.gFe!==""?S.gFe:(G?.fe??"")}" step="0.1" min="0"></label>
+        <label class="f">普段の実燃費（km/L・任意）<input type="number" inputmode="decimal" data-k="gFe" value="${esc(S.gFe)}" step="0.1" min="0" placeholder="${G?`空欄なら ${(G.fe*(n("rGas")||EV_MODEL.GAS_REAL)).toFixed(1)}`:""}"></label>
         <label class="f">ガソリン代（円/L）<input type="number" inputmode="numeric" data-k="pGas" value="${S.pGas}" step="1" min="0"></label>
       </div>
-      <p class="hint" style="margin:0">燃費は同じクラスの新車のカタログ値です。今の車の燃費に変えてもOK。実際に走るときの燃費は、カタログの約85%として計算します</p>
+      <p class="hint" style="margin:0">車のメーターなどに表示される平均燃費を入れると、そのまま使います。分からなければ空欄で、比べる車のカタログ燃費（WLTC ${G?.fe??"―"}km/L）の85%で計算します。ガソリン代は固定の試算値です</p>
+      ${feKindAsk()}
     </section>
   </main>` + footer(btn("cost","結果を見る", !S.evKey));
 };
@@ -217,20 +287,22 @@ screens.cost = () => {
     <div class="cond" id="cond"></div>
     <details id="more"><summary>内訳と条件を詳しく見る</summary><div class="body" style="gap:20px">
       <section class="sec"><h2 id="tblTitle">内訳</h2><div class="tablewrap"><table class="num"><thead><tr><th>項目</th><th class="g" id="thG">ガソリン車</th><th class="e">EV</th><th>差</th></tr></thead><tbody id="tbody"></tbody></table></div></section>
+      <section class="sec"><h2>計算の詳細</h2><div id="calcBox"></div></section>
       <section class="sec"><h2>充電の頻度（目安）</h2><div class="kv" id="freq"></div><p class="hint" id="freqNote"></p></section>
       <section class="sec"><h2>売却時の残価による違い</h2><p class="hint" id="resNote" style="margin:0"></p><div class="tablewrap"><table class="num"><thead><tr><th>シナリオ</th><th class="g">比べる車の残価</th><th class="e">EV残価</th><th>総額の差</th></tr></thead><tbody id="scBody"></tbody></table></div></section>
     </div></details>
-    <details><summary>詳しい人向けの設定（単価・係数）</summary><div class="body">
-      <p class="hint" style="margin:0">電気代・メンテ代などの単価や、季節・実燃費の係数を変えられます。分からなければそのままで大丈夫です。</p>
+    <details id="prices"><summary>料金を変更する・詳しい設定</summary><div class="body">
+      <p class="hint" style="margin:0">電気代・メンテ代などの単価や、実燃費の係数を変えられます。分からなければそのままで大丈夫です。</p>
+      ${elecPlanHtml()}
+      ${legacyCoefHtml()}
       <label class="chk"><input type="checkbox" data-k="homeCharge"${S.homeCharge?" checked":""}>自宅で充電できる</label>
       <div id="shareWrap"${S.homeCharge?"":" hidden"}>${slider("homeShare","自宅で充電する割合",0,100,5,v=>v+"%","すべて外で","すべて自宅","shareOut")}</div>
       <div class="row2">
-      ${numIn("pGas","ガソリン（円/L）",1)}${numIn("pHome","自宅の電気（円/kWh）",1)}
+      ${numIn("pGas","ガソリン（円/L）",1)}
       ${numIn("pPub","公共充電（円/kWh換算）",1)}${numIn("charger","充電器の設置費（円）",10000)}
       ${numIn("mGas","メンテ・車検 ガソリン車（円/年）",1000)}${numIn("mEv","メンテ・車検 EV（円/年）",1000)}
       ${numIn("insGas","保険 ガソリン車（円/年）",1000)}${numIn("insEv","保険 EV（円/年）",1000)}
-      ${numIn("cSum","夏の電費係数",0.05)}${numIn("cWin","冬の電費係数",0.05)}
-      ${numIn("rGas","実燃費／カタログ",0.05)}${numIn("rEv","実電費／カタログ",0.05)}
+      ${numIn("rGas","実燃費／カタログ（カタログ燃費に掛ける）",0.05)}
       ${numIn("usable","日常で使う充電幅（%）",5)}
       <label class="f">残価シナリオ<select data-k="scen">${["hi","mid","lo"].map(s=>`<option value="${s}"${S.scen===s?" selected":""}>${SCEN_LABEL[s]}</option>`).join("")}</select></label>
     </div></div></details>
@@ -265,7 +337,7 @@ screens.cost.update = () => {
   const km = Math.round(r.km);
   const rv = rivalShort();
   const drTxt = r.drive ? `<br><span style="color:var(--ev);font-weight:700">電費：今日の走り（${r.drive.kmPerKwh.toFixed(1)}km/kWh）</span> <button class="lk" data-act="driveOff" style="min-height:32px;margin:0;padding:0 6px;font-size:14px">カタログ値に戻す</button>` : "";
-  document.getElementById("cond").innerHTML = `<div><b>${r.E.name} と ${gLabel(r.G)}</b><br>年${km.toLocaleString("ja-JP")}km・${r.N}年・${S.homeCharge?`自宅充電${share}%`:"自宅充電なし"}${drTxt}</div><button class="lk" data-go="gas" style="margin:0;white-space:nowrap">条件を変える</button>`;
+  document.getElementById("cond").innerHTML = `<div><b>${r.E.name} と ${gLabel(r.G)}</b><br>年${km.toLocaleString("ja-JP")}km・${r.N}年・${S.homeCharge?`自宅充電${share}%`:"自宅充電なし"}${drTxt}</div><span style="display:flex;flex-direction:column;gap:4px"><button class="lk" data-go="gas" style="margin:0;white-space:nowrap">条件を変える</button><button class="lk" data-act="openPrices" style="margin:0;white-space:nowrap">料金を変更する</button><button class="lk" data-act="openCalc" style="margin:0;white-space:nowrap">計算の詳細を見る</button></span>`;
   document.getElementById("lgG").textContent = gLabel(r.G);
   document.getElementById("thG").textContent = rv;
 
@@ -391,10 +463,11 @@ screens.cost.update = () => {
   document.getElementById("tbody").innerHTML = rows.map(([l,g,e])=>`<tr><td>${l}</td><td class="g">${yen(g)}</td><td class="e">${yen(e)}</td><td>${sman(e-g)}</td></tr>`).join("")
     + `<tr class="total"><td>合計</td><td class="g">${yen(r.gTotal)}</td><td class="e">${yen(r.eTotal)}</td><td>${sman(r.diff)}</td></tr>`;
   document.getElementById("freq").innerHTML =
-    `<div class="c"><span class="l">春・秋</span><span class="v num" style="font-size:15px">${r.fq.mid}</span></div>`+
-    `<div class="c"><span class="l">夏</span><span class="v num" style="font-size:15px">${r.fq.sum}</span></div>`+
-    `<div class="c" style="grid-column:1/-1"><span class="l">冬（暖房使用）</span><span class="v num" style="font-size:15px">${r.fq.win}</span></div>`;
-  document.getElementById("freqNote").textContent = `1回の充電で走る目安：春秋 約${Math.round(r.rangeMid)}km／冬 約${Math.round(r.rangeWin)}km。毎日の使い方に合わせて、電池の${Math.round(r.usable*100)}%を実際の電費で使う想定です。${r.E.range?`カタログの「満充電で約${r.E.range}km」は、満充電から使い切ったときのカタログ値（WLTC）です。`:""}`;
+    `<div class="c"><span class="l">春（5月）</span><span class="v num" style="font-size:15px">${r.fq.mid}</span></div>`+
+    `<div class="c"><span class="l">夏（8月）</span><span class="v num" style="font-size:15px">${r.fq.sum}</span></div>`+
+    `<div class="c" style="grid-column:1/-1"><span class="l">冬（1月）</span><span class="v num" style="font-size:15px">${r.fq.win}</span></div>`;
+  document.getElementById("freqNote").textContent = `1回の充電で走る目安：5月 約${Math.round(r.rangeMid)}km／1月 約${Math.round(r.rangeWin)}km。推定航続距離（カタログの一充電走行距離×その月の総合電費係数）のうち、電池の${Math.round(r.usable*100)}%を使う想定です。代表月での目安で、季節の平均ではありません。電池の残りの実測値ではありません。`;
+  document.getElementById("calcBox").innerHTML = calcDetailHtml(r);
   document.getElementById("scBody").innerHTML = r.scen.map(x=>`<tr><td>${SCEN_LABEL[x.s]}${x.s===S.scen?"（選択中）":""}</td><td class="g">${yen(x.gr)}</td><td class="e">${yen(x.er)}</td><td>${sman(x.d)}</td></tr>`).join("");
   drawChart(r);
   bnfSync();
@@ -542,8 +615,11 @@ app.addEventListener("input", e => {
   const k = e.target.dataset.k; if(!k) return;
   S[k] = e.target.type==="checkbox" ? e.target.checked : e.target.value;
   // 表示構造が変わる入力は再描画、それ以外は結果だけ更新
-  if (k==="gasKey") S.gFe = "";
-  if (k==="evKey") { S.gasKey = EVS[S.evKey]?.rival || "n-one"; S.gFe = ""; S.rivalType = "gas"; }
+  if (k==="gasKey") { S.gFe = ""; S.gFeKind = ""; }
+  if (k==="gFe") S.gFeKind = S.gFe === "" ? "" : "real";   // 画面で入れた燃費は「ふだんの実燃費」
+  if (k==="pHome") S.elecPlan = "custom";
+  if (k==="dMonth") S.dMonthGuess = false;
+  if (k==="evKey") { S.gasKey = EVS[S.evKey]?.rival || "n-one"; S.rivalType = "gas"; if (S.gFeKind !== "real") { S.gFe = ""; S.gFeKind = ""; } }   // ふだんの実燃費（本人の値）は消さない。カタログ値は比べる車が変わるので戻す
   if (["gasKey","evKey","kmMode","rivalType"].includes(k)) { if(k==="rivalType" && GASES[S.gasKey] && !GASES[S.gasKey].custom && GASES[S.gasKey].type!==S.rivalType) S.gasKey=""; render(true); return; }
   if (k==="homeCharge"){ S.homeEnv = S.homeCharge ? (S.homeEnv==="none" ? "install" : S.homeEnv) : "none"; const w=document.getElementById("shareWrap"); if(w) w.hidden=!S.homeCharge; if(current==="area"){ render(true); return; } }
   if (k==="homeShare"){ const o=document.getElementById("shareOut"); if(o) o.textContent=S.homeShare+"%"; }

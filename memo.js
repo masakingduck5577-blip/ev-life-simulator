@@ -6,9 +6,8 @@
 /* ---------- 今日の走り ---------- */
 const DRIVE_MIN_KM = 20;          // これより短いと電費がぶれるので、コスト比較には使わない
 const DRIVE_WH_RANGE = [50, 400]; // 電費（Wh/km）として考えられる範囲。外れたら入力ミスとみなす
-const SEASON_LABEL = { mid: "春・秋", sum: "夏", win: "冬" };
-const seasonNow = () => { const m = new Date().getMonth() + 1; return m >= 6 && m <= 9 ? "sum" : (m === 12 || m <= 3) ? "win" : "mid"; };
-if (!S.dSeason) S.dSeason = seasonNow();
+const SEASON_TO_MONTH = { mid: 5, sum: 8, win: 1 };   // 旧版の「季節」を代表月に直す（測った月が分からないとき）
+if (!S.dMonth) S.dMonth = new Date().getMonth() + 1;
 
 function driveResult() {
   const car = EVS[S.dCar]; if (!car || car.custom) return { state: "none" };
@@ -18,12 +17,13 @@ function driveResult() {
   const kwh = (s0 - s1) / 100 * car.kwh;
   const whMeas = kwh * 1000 / km;
   if (whMeas < DRIVE_WH_RANGE[0] || whMeas > DRIVE_WH_RANGE[1]) return { state: "bad", reason: "距離と残量の組み合わせが、電費として考えにくい値です。入力を確かめてください。" };
-  const c = S.dSeason === "sum" ? (n("cSum") || 1) : S.dSeason === "win" ? (n("cWin") || 1) : 1;
-  const whBase = whMeas * c;                       // 春秋の条件に直した電費（実際の走り）
-  const whCat = car.wh / (n("rEv") || 1);          // 今の設定での春秋の電費（カタログ×実電費係数）
+  /* 測った月の電費を、同じ測り方のまま別の月に直す：km/kWh × S[対象月] / S[測った月]（すでに実測なので A は重ねない） */
+  const measMonth = Math.min(12, Math.max(1, parseInt(S.dMonth, 10) || 1));
+  const whAt = (m) => whMeas * EV_MODEL.S[measMonth - 1] / EV_MODEL.S[m - 1];
+  const whCat = EV_MODEL.whPerKmAt(car.wh, measMonth);   // 測った月に、モデルで見込む電費
   const short = km < DRIVE_MIN_KM;
-  return { state: short ? "short" : "ok", car, km, kwh, whMeas, whBase, kmPerKwh: 1000 / whMeas,
-    ratio: whCat / whBase, yenToday: kwh * (S.homeCharge ? n("pHome") : n("pPub")) };
+  return { state: short ? "short" : "ok", car, km, kwh, whMeas, whAt, measMonth, monthGuess: !!S.dMonthGuess, kmPerKwh: 1000 / whMeas,
+    ratio: whCat / whMeas, yenToday: kwh * (S.homeCharge ? homeP() : n("pPub")) };
 }
 /* コスト比較に使うときだけ値を返す（同じ車種を選んでいるとき） */
 function driveForCalc() {
@@ -42,10 +42,9 @@ screens.drive = () => {
     <section class="sec"><h2>${pic("battery",28)} 電池の残量</h2>
       <div class="row2"><label class="f">貸し出し時（%）<input type="number" inputmode="decimal" data-k="dSoc0" value="${esc(S.dSoc0)}" min="0" max="100" step="1" placeholder="例：90"></label>
       <label class="f">返却時（%）<input type="number" inputmode="decimal" data-k="dSoc1" value="${esc(S.dSoc1)}" min="0" max="100" step="1" placeholder="例：72"></label></div></section>
-    <section class="sec"><h2>季節</h2>
-      <div class="seg segpic" style="grid-template-columns:repeat(3,minmax(0,1fr))" role="radiogroup" aria-label="季節">
-        ${["mid", "sum", "win"].map((s) => `<label><input type="radio" name="dSeason" data-k="dSeason" value="${s}"${S.dSeason === s ? " checked" : ""}>${pic({ mid: "seedling", sum: "sun", win: "snow" }[s], 24)}${SEASON_LABEL[s]}</label>`).join("")}
-      </div></section>
+    <section class="sec"><h2>走った月</h2>
+      <label class="f">月<select data-k="dMonth">${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${+S.dMonth === i + 1 ? " selected" : ""}>${i + 1}月</option>`).join("")}</select></label>
+      ${S.dMonthGuess ? `<p class="hint" style="margin:0">以前のリンクの「季節」から代表月にしました。走った月を選び直すと正確になります。</p>` : ""}</section>
     <div id="dres" aria-live="polite"></div>
   </main>` + footer(`<button class="btn" id="dgo" data-act="driveApply">この電費でコストを比べる</button>`, btn2("gas", "カタログの電費で比べる"));
 };
@@ -60,7 +59,8 @@ screens.drive.update = () => {
   box.innerHTML = `<div class="lsstat"><span>今日の電費${r.state === "short" ? "（参考）" : ""}</span>
       <b class="num">1kWhで ${r.kmPerKwh.toFixed(1)}km</b>
       <small>使った電気 約${r.kwh.toFixed(1)}kWh・電気代にすると約${Math.round(r.yenToday / 10) * 10}円（${S.homeCharge ? "自宅" : "外"}の電気代で計算）<br>
-      春・秋の条件に直すと、${Math.abs(pct - 100) < 3 ? "カタログから見込んだ電費とほぼ同じ" : pct > 100 ? `カタログから見込んだ電費より約${pct - 100}%良い走り` : `カタログから見込んだ電費より約${100 - pct}%多く電気を使った走り（エアコンや坂道、速度で変わります）`}</small></div>
+      ${r.measMonth}月にモデルで見込む電費と比べると、${Math.abs(pct - 100) < 3 ? "カタログから見込んだ電費とほぼ同じ" : pct > 100 ? `カタログから見込んだ電費より約${pct - 100}%良い走り` : `カタログから見込んだ電費より約${100 - pct}%多く電気を使った走り（エアコンや坂道、速度で変わります）`}</small></div>
+    <p class="hint" style="margin:8px 0 0">電池の残量から出した車両側の電費です。充電のときのロスを含まないため、電気代は少なめに出る場合があります。他の月への換算は月別係数の比で行う推定です。</p>
     ${r.state === "short" ? `<div class="warnbox" style="margin-top:10px">${DRIVE_MIN_KM}km未満の短い距離では電費がぶれるため、コスト比較にはカタログの電費を使います。</div>` : ""}`;
 };
 
@@ -139,7 +139,7 @@ screens.memo = () => {
         <div><span>お住まい</span><b>${L ? esc(L.name) : "―"}</b></div>
         <div><span>自宅での充電</span><b>${homeEnvLabel()}</b></div>
         <div><span>乗る年数</span><b>${r.N}年</b></div>
-        <div><span>ガソリン車の燃費</span><b>${r.G.fe}km/L</b></div>
+        <div><span>ガソリン車の燃費（計算に使う値）</span><b>${(Math.round(r.feReal * 10) / 10)}km/L</b></div>
         <div><span>ガソリン代</span><b>${n("pGas")}円/L</b></div>
         ${r.drive ? `<div class="wide"><span>EVの電費</span><b>今日の走りから 1kWhで${r.drive.kmPerKwh.toFixed(1)}km</b></div>` : ""}
       </div>
@@ -191,13 +191,15 @@ const SHARE_KEYS = ["rivalType", "gasKey", "evKey", "kmMode", "annualKm", "month
   "gc_price", "gc_fe", "gc_tax", "gc_wt", "ec_price", "ec_sub", "ec_wh", "ec_kwh", "ec_tax", "ec_wt",
   "homeCharge", "homeEnv", "homeShare", "years", "evAdj", "gasAdj", "evFees", "gasFees",
   "pGas", "pHome", "pPub", "charger", "mGas", "mEv", "insGas", "insEv", "gFe", "city", "cSum", "cWin", "rGas", "rEv", "usable", "scen",
-  "dCar", "dKm", "dSoc0", "dSoc1", "dSeason", "dUse", "memoAsks", "memoNote"];
+  "dCar", "dKm", "dSoc0", "dSoc1", "dSeason", "dUse", "memoAsks", "memoNote",
+  "elecPlan", "gFeKind", "dMonth", "monthKm", "modelVer"];
 const b64e = (s) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const b64d = (s) => decodeURIComponent(escape(atob(s.replace(/-/g, "+").replace(/_/g, "/"))));
 
 function shareUrl() {
   const o = {};
   SHARE_KEYS.forEach((k) => { if (JSON.stringify(S[k]) !== JSON.stringify(S_DEFAULT[k])) o[k] = S[k]; });
+  if (S.dKm) o.dMonth = S.dMonth;   // 測った月は、開く人の今月と違うことがあるので必ず渡す
   const ext = memoExtras(); if (Object.keys(ext).length) o.ext = ext;
   return location.href.split("#")[0] + "#/memo?d=" + b64e(JSON.stringify(o));
 }
@@ -206,9 +208,24 @@ function restoreFromLink(query) {
   try {
     const o = JSON.parse(b64d(d));
     SHARE_KEYS.forEach((k) => { if (k in o) S[k] = o[k]; });
+    migrateLink(o);
     S.memoExt = o.ext || {}; S.fromLink = true; S.memoInit = true; S.seenCost = true;
     return true;
   } catch (e) { return false; }
+}
+
+/* 旧版のリンクとの互換：意味が変わった値は、消さずに残して案内する */
+function migrateLink(o) {
+  const L = EV_MODEL.LEGACY;
+  // 夏・冬・実電費の係数：新しい月別モデルと重ねない。既定と違う値が入っていたら案内だけ出す
+  if (["cSum", "cWin", "rEv"].some((k) => k in o && +o[k] !== L[k])) S.legacyCoef = { cSum: o.cSum ?? L.cSum, cWin: o.cWin ?? L.cWin, rEv: o.rEv ?? L.rEv };
+  // 燃費：種類の無い値は、実燃費かカタログか分からないので、残して選んでもらう
+  if ("gFe" in o && !("gFeKind" in o)) S.gFeKind = "";
+  // 自宅の電気：区分の無い単価は「自分で入力」として残す
+  if ("pHome" in o && !("elecPlan" in o)) S.elecPlan = "custom";
+  // 今日の走り：季節だけのときは代表月に
+  if ("dSeason" in o && !("dMonth" in o)) { S.dMonth = SEASON_TO_MONTH[o.dSeason] || 5; S.dMonthGuess = true; }
+  if ("monthKm" in o && !(Array.isArray(o.monthKm) && o.monthKm.length === 12)) S.monthKm = null;
 }
 
 function drawQR() {
@@ -223,6 +240,10 @@ const memoMsg = (t) => { const m = document.getElementById("memoMsg"); if (m) m.
 Object.assign(ACT, {
   driveApply() { if (driveResult().state !== "ok") return; S.dUse = true; S.evKey = S.dCar; S.gasKey = EVS[S.dCar]?.rival || "n-one"; S.rivalType = "gas"; go("gas"); },
   driveOff() { S.dUse = false; render(true); },
+  elecPlan(v) { S.elecPlan = v === "custom" || EV_MODEL.ELEC.plans[v] ? v : "standard"; render(true); },
+  feKind(v) { S.gFeKind = v === "real" ? "real" : "catalog"; render(true); },
+  openPrices() { const d = document.getElementById("prices"); if (d) { d.open = true; d.scrollIntoView({ behavior: "smooth", block: "start" }); } },
+  openCalc() { const d = document.getElementById("more"); if (d) { d.open = true; document.getElementById("calcBox")?.scrollIntoView({ behavior: "smooth", block: "start" }); } },
   setHome(v) { const e = HOME_ENV.find((x) => x[0] === v); if (!e) return; S.homeEnv = v; S.homeCharge = e[3]; S.charger = e[4]; render(true); },
   setKm(v) { S.annualKm = +v; S.kmMode = "direct"; render(true); },
   memoAsk(id) { S.memoAsks = { ...S.memoAsks, [id]: !S.memoAsks[id] }; render(true); },
@@ -318,7 +339,7 @@ function drawMemoCanvas(r, imgs) {
       text(km.toLocaleString("ja-JP"), ix + 24, Y + h + 110, font(64, 700), C.red);
       x.font = font(64, 700); const kw = x.measureText(km.toLocaleString("ja-JP")).width; text("km", ix + 32 + kw, Y + h + 110, font(30, 700), C.sub); }
     h += 130 + 16;
-    const tiles = [["お住まい", L ? L.name : "―"], ["自宅での充電", homeEnvLabel()], ["乗る年数", `${r.N}年`], ["ガソリン車の燃費", `${r.G.fe}km/L`], ["ガソリン代", `${n("pGas")}円/L`]];
+    const tiles = [["お住まい", L ? L.name : "―"], ["自宅での充電", homeEnvLabel()], ["乗る年数", `${r.N}年`], ["ガソリン車の燃費", `${Math.round(r.feReal * 10) / 10}km/L`], ["ガソリン代", `${n("pGas")}円/L`]];
     if (r.drive) tiles.push(["EVの電費（今日の走り）", `1kWhで${r.drive.kmPerKwh.toFixed(1)}km`]);
     const tw = (iw - 16) / 2;
     tiles.forEach(([k, v], i) => { const tx = ix + (i % 2) * (tw + 16), ty = Y + h + Math.floor(i / 2) * 126;

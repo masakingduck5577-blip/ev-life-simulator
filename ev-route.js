@@ -128,8 +128,8 @@ function findFacilitiesNear(center, facilities, radiusM, types) {
  * @param opts.startSoc  出発時の残量（0〜1）
  * @param opts.reserve   安心ライン（これより減らさない、0〜1）
  * @param opts.target    急速充電で何%まで入れるか（既定 0.8）
- * @param opts.season    季節係数（春秋 1.0 / 夏 0.9 / 冬 0.7 など、コスト比較と同じ値）
- * @param opts.realRatio 実電費／カタログ（既定 0.9）
+ * @param opts.season    総合電費係数 F（model.js。月ごと。実電費の分を含む）
+ * @param opts.realRatio 実電費／カタログ（F を渡すときは 1）
  * @param opts.minGapSoc この残量より多いうちは止めない（早すぎる充電を避ける、既定 0.5）
  */
 function planCharging(totalM, chargers, car, opts) {
